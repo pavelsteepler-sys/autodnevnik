@@ -84,6 +84,14 @@ canvas{width:100%;height:220px;display:block}
 #widget .wrow{font-size:13px;margin-top:3px;color:var(--muted)}
 #widget .wbtns{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
 #widget b{font-size:15px}
+.thumb{position:relative;display:inline-block;margin:4px 4px 0 0}
+.thumb img{width:54px;height:54px;object-fit:cover;border-radius:8px;display:block;cursor:pointer}
+.thx{position:absolute;top:-6px;right:-6px;background:#e05252;color:#fff;border:none;border-radius:50%;width:20px;height:20px;font-size:11px;line-height:18px;cursor:pointer}
+.photoPreviews{margin-top:6px}
+.phEdit,.phNew{display:flex;flex-wrap:wrap}
+#photoView{position:fixed;inset:0;background:rgba(10,14,22,.88);display:flex;align-items:center;justify-content:center;z-index:2000;padding:14px}
+#photoView .pvInner{max-width:100%;text-align:center}
+#photoView img{max-width:100%;max-height:76vh;border-radius:10px;display:block;margin:0 auto 10px}
 @media print{ nav,header,.toolbar,.fab,.no-print,#widget{display:none!important} .card{border:none} }
 </style>
 </head>
@@ -138,7 +146,7 @@ const LS='car_diary_v1';
 const DEF={
   v:1,
   profile:{name:'',car:'Renault Scenic',note:''},
-  settings:{rate:600,perDel:170,sub:100,inter:250,pct:0,osagoY:5000,taxY:2000,commM:600,schedStart:todayStr()},
+  settings:{rate:600,perDel:170,sub:100,inter:250,pct:0,osagoY:5000,taxY:2000,commM:600,taxPct:4,fuelPrice:82,consPlan:7,shiftHours:11,sound:true,vibra:true,schedStart:todayStr()},
   diary:[],fuel:[],shifts:[],expenses:[],clients:[],orders:[],theme:'auto'
 };
 function todayStr(){const d=new Date();return d.toISOString().slice(0,10);}
@@ -181,6 +189,7 @@ const SCHEMA={
     {k:'cons',l:'Расход топлива, л/100 км',t:'number',step:'0.1'},
     {k:'range',l:'Запас хода, км',t:'number'},
     {k:'spd',l:'Средняя скорость, км/ч',t:'number',step:'0.1'},
+    {k:'personal',l:'Личная поездка (не по работе)',t:'checkbox'},
     {k:'note',l:'Заметка',t:'text',w:1}
   ]},
   fuel:{fields:[
@@ -281,11 +290,20 @@ function openForm(kind,id){
   box.innerHTML='<h3>'+(id==null?'Новая запись':'Редактирование записи')+'</h3><div class="row">'+
     SCHEMA[kind].fields.map(f=>fieldHtml(f,rec[f.k])).join('')+
     (SCHEMA[kind].fields.some(f=>f.geo)?'<div class="f w2"><button type="button" class="btn sec geoBtn">📍 Определить место (гео)</button><div class="geo-res">'+(rec.lat?rec.lat+', '+rec.lon:'')+'</div><input type="hidden" name="lat" value="'+(rec.lat||'')+'"><input type="hidden" name="lon" value="'+(rec.lon||'')+'"></div>':'')+
+    '<div class="f w2"><label>📷 Фото и скриншоты</label><input type="file" accept="image/*" multiple class="photoInput"><div class="photoPreviews"><div class="phEdit"></div><div class="phNew"></div></div></div>'+
     '</div><div class="row" style="margin-top:10px"><button type="button" class="btn ok saveBtn">💾 Сохранить</button><button type="button" class="btn sec cancelBtn">Отмена</button>'+(kind==='shifts'?'<button type="button" class="btn sec trackBtn">▶ Старт трекера</button><span class="trackInfo muted" style="font-size:13px">Трекер выключен</span>':'')+'</div>';
   const g=box.querySelector('.geoBtn'); if(g)g.onclick=()=>fillGeo(box,kind);
   const sb=box.querySelector('.saveBtn'); if(sb)sb.onclick=()=>submitForm(kind);
   box.querySelector('.cancelBtn').onclick=()=>{box.innerHTML='<button class="btn fab2" onclick="openForm(\''+kind+'\')">＋ Добавить</button>';refreshList(kind);};
   if(kind==='shifts'){const t=box.querySelector('.trackBtn');t.onclick=()=>toggleTrack(box);}
+  box._editPhotos=(rec.photos||[]).slice();box._newPhotos=[];previewPhotos(box);
+  const pin=box.querySelector('.photoInput');
+  if(pin)pin.addEventListener('change',()=>{
+    const fs=[...pin.files].slice(0,8); if(!fs.length)return;
+    let done=0; const out=[];
+    const upd=()=>{done++; if(done>=fs.length){box._newPhotos=box._newPhotos.concat(out); previewPhotos(box);}};
+    fs.forEach(f=>shrinkPhoto(f,d=>{out.push(d);upd();}));
+  });
   if(kind==='fuel'&&!box.dataset.fuelInit){
     box.dataset.fuelInit='1';
     box.addEventListener('input',e=>{
@@ -315,9 +333,10 @@ function submitForm(kind){
   if(!rec.date)rec.date=todayStr();
   if(kind==='shifts'&&rec.total!=null)rec.total=Math.max(rec.total,(+rec.suburb||0)+(+rec.inter||0));
   const idTxt=box.dataset.id;
-  if(idTxt){ const i=S[kind].findIndex(r=>r.id===+idTxt); if(i>=0)S[kind][i]=rec; }
+  if(idTxt){ rec.id=+idTxt; const i=S[kind].findIndex(r=>r.id===+idTxt); if(i>=0)S[kind][i]=rec; }
   else { rec.id=Date.now(); S[kind].push(rec); }
-  save(); box.querySelector('.cancelBtn').click(); refreshList(kind); renderHeaderInfo();
+  const ph=(box._editPhotos||[]).concat(box._newPhotos||[]); if(ph.length)rec.photos=ph;
+  save(); box.querySelector('.cancelBtn').click(); refreshList(kind); renderHeaderInfo(); fx('ok');
 }
 function refreshList(kind){
   if(kind==='clients'||kind==='orders'){renderClientsList();return;}
@@ -325,7 +344,81 @@ function refreshList(kind){
 }
 function delRec(kind,id){
   if(!confirm('Удалить запись?'))return;
-  S[kind]=S[kind].filter(r=>r.id!==id); save(); refreshList(kind);
+  S[kind]=S[kind].filter(r=>r.id!==id); save(); refreshList(kind); fx('bad');
+}
+
+/* ================= ЗВУК, ВИБРО, ФОТО, МАРШРУТЫ ================= */
+let audioCtx=null;
+function fx(kind){
+  const st=S.settings;
+  if(st.vibra!==false&&navigator.vibrate){try{navigator.vibrate(kind==='bad'?30:12);}catch(e){}}
+  if(st.sound===false)return;
+  try{
+    if(!audioCtx)audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+    if(audioCtx.state==='suspended')audioCtx.resume();
+    const t=audioCtx.currentTime,o=audioCtx.createOscillator(),g=audioCtx.createGain();
+    const map={ok:[880,0.09],bad:[220,0.18],tick:[660,0.05],ding:[1320,0.12]};
+    const p=map[kind]||map.tick;
+    o.frequency.value=p[0];o.type=(kind==='bad')?'square':'sine';
+    g.gain.setValueAtTime(0.05,t);g.gain.exponentialRampToValueAtTime(0.001,t+p[1]);
+    o.connect(g).connect(audioCtx.destination);o.start(t);o.stop(t+p[1]);
+  }catch(e){}
+}
+function shrinkPhoto(file,cb){
+  const img=new Image();const fr=new FileReader();
+  fr.onload=()=>{img.onload=()=>{
+    try{
+      const max=1280;let w=img.width,h=img.height;
+      if(!w||!h){cb(fr.result);return;}
+      if(w>max||h>max){const k=max/Math.max(w,h);w=Math.round(w*k);h=Math.round(h*k);}
+      const c=document.createElement('canvas');c.width=w;c.height=h;
+      c.getContext('2d').drawImage(img,0,0,w,h);
+      cb(c.toDataURL('image/jpeg',0.65));
+    }catch(e){cb(fr.result);}
+  };img.onerror=()=>cb(fr.result);img.src=fr.result;};
+  fr.onerror=()=>{};
+  fr.readAsDataURL(file);
+}
+let photoViewList=[];
+function previewPhotos(box){
+  const pe=box.querySelector('.phEdit'),pn=box.querySelector('.phNew');
+  photoViewList=(box._editPhotos||[]).concat(box._newPhotos||[]);
+  const off=photoViewList.length-(box._newPhotos||[]).length;
+  if(pe)pe.innerHTML=(box._editPhotos||[]).map((p,i)=>'<span class="thumb" data-i="'+i+'"><img src="'+p+'" alt="фото" onclick="viewPhoto('+i+')"><button type="button" class="thx" onclick="rmThumb(this)">✕</button></span>').join('');
+  if(pn)pn.innerHTML=(box._newPhotos||[]).map((p,i)=>'<span class="thumb" data-i="'+i+'"><img src="'+p+'" alt="фото" onclick="viewPhoto('+(i+off)+')"><button type="button" class="thx" onclick="rmThumb(this)">✕</button></span>').join('');
+}
+function rmThumb(btn){
+  const box=btn.closest('[id^="form-"]'); if(!box)return;
+  const wrap=btn.parentElement.parentElement; const idx=+btn.parentElement.dataset.i;
+  if(wrap&&wrap.classList.contains('phEdit'))box._editPhotos.splice(idx,1);
+  else if(box._newPhotos)box._newPhotos.splice(idx,1);
+  previewPhotos(box);
+}
+function viewPhoto(i){
+  const ov=document.createElement('div');ov.id='photoView';
+  ov.innerHTML='<div class="pvInner"><img src="'+photoViewList[i]+'" alt=""><button type="button" class="btn sec" onclick="this.closest(\'#photoView\').remove()">✕ Закрыть</button></div>';
+  document.body.appendChild(ov);
+}
+function showRecPhoto(kind,id,i){
+  const r=S[kind].find(x=>x.id===id); if(!r||!r.photos||!r.photos[i])return;
+  photoViewList=r.photos; viewPhoto(i);
+}
+function ymapsUrl(pts){
+  return 'https://yandex.ru/maps/?rtext='+encodeURIComponent(pts.map(p=>(p.lat!=null?p.lat.toFixed(6)+','+p.lon.toFixed(6):p.addr)).join('~'))+'&rtt=auto';
+}
+function routeToClient(cid){
+  const c=S.clients.find(x=>x.id===cid); if(!c)return;
+  if(c.lat&&c.lon){window.open('https://yandex.ru/maps/?rtext=~'+c.lat+','+c.lon+'&rtt=auto','_blank');}
+  else if(c.address){window.open('https://yandex.ru/maps/?text='+encodeURIComponent(c.address),'_blank');}
+  else alert('У клиента нет ни адреса, ни координат — заполните адрес (или гео) в редактировании.');
+}
+function routeForOrders(){
+  const os=S.orders.filter(o=>o.status&&o.status!=='выполнен'&&o.status!=='отменён');
+  const pts=[];
+  os.forEach(o=>{const c=S.clients.find(x=>x.id===+o.clientId);if(!c)return;
+    if(c.lat&&c.lon)pts.push({lat:+c.lat,lon:+c.lon});else if(c.address)pts.push({addr:c.address});});
+  if(!pts.length){alert('Активных заказов с адресом или координатами нет — все выполнены.');return;}
+  window.open(ymapsUrl(pts),'_blank');fx('tick');
 }
 
 /* ================= РАСЧЁТЫ ================= */
@@ -347,7 +440,7 @@ function fuelCons(){ // расход по заправкам (лучше — п�
   const out=[];
   for(let i=1;i<f.length;i++){
     const d=+f[i].odo-+f[i-1].odo;
-    if(d>30)out.push({date:f[i].date,l100:+f[i].liters/d*100,full:!!f[i].full});
+    if(d>30&&d<=900&&f[i-1].full&&f[i].full)out.push({date:f[i].date,l100:+f[i].liters/d*100,full:true});
   }
   return out;
 }
@@ -373,18 +466,29 @@ function statsFor(from,to){
   const income=sh.reduce((a,s)=>a+shiftPay(s),0);
   const revenue=sh.reduce((a,s)=>a+(+s.revenue||0),0);
   const deliveries=sh.reduce((a,s)=>a+delCount(s),0);
-  const hours=sh.reduce((a,s)=>a+(shiftHours(s)||0),0);
+  const knownH=sh.reduce((a,s)=>a+(shiftHours(s)||0),0);
+  const noH=sh.filter(s=>!shiftHours(s)).length;
+  const defH=+st.shiftHours||11;
+  const hours=knownH+noH*defH;
   const spent=ex.reduce((a,e)=>a+(+e.sum||0),0);
+  const fuelSpent=S.fuel.filter(x=>x.date>=from&&x.date<=to).reduce((a,x)=>a+(+x.sum||0),0);
+  const spentAll=spent+fuelSpent;
+  const tax=income*(+st.taxPct||0)/100;
+  const gsm=geoKm*(+st.consPlan||7)/100*(+st.fuelPrice||82);
   let days;
   if(from==='0000-01-01'){
     const all=[...S.diary,...S.fuel,...S.shifts,...S.expenses,...S.orders].map(r=>r.date).filter(Boolean).sort();
     days=all.length?Math.max(1,Math.round((new Date(todayStr())-new Date(all[0]))/86400000)+1):1;
   } else days=Math.max(1,Math.round((new Date(to)-new Date(from))/86400000)+1);
   const fixed=fixedPerDay()*days;
-  return {shifts:sh.length,deliveries,revenue,income,hours,spent,fixed,profit:income-spent-fixed,
-    days,perDay:income/days,perShift:sh.length?income/sh.length:null,perHour:hours?income/hours:null,
-    spendPerDay:spent/days,odo:(odos.length>1?Math.max(...odos)-Math.min(...odos):null),geoKm,
-    consAvg:f.length?f.reduce((a,x)=>a+x.l100,0)/f.length:null};
+  const workDays=new Set(sh.map(s=>s.date)).size;
+  const bc=S.diary.filter(x=>x.date>=from&&x.date<=to&&x.cons!=null);
+  return {shifts:sh.length,deliveries,revenue,income,hours,knownH,noH,defH,spent,fuelSpent,spentAll,fixed,tax,gsm,
+    profit:income-spentAll-fixed-tax,
+    days,perDay:workDays?income/workDays:null,perShift:sh.length?income/sh.length:null,perHour:hours?income/hours:null,
+    spendPerDay:(spentAll+fixed)/days,odo:(odos.length>1?Math.max(...odos)-Math.min(...odos):null),geoKm,
+    consAvg:f.length?f.reduce((a,x)=>a+x.l100,0)/f.length:null,
+    bcCons:bc.length?bc[bc.length-1].cons:null};
 }
 
 /* ================= СПИСКИ ================= */
@@ -403,10 +507,11 @@ function itemBody(kind,r){
   let s='';
   if(kind==='diary')s=kv('Одометр:',fmt(r.odo)+' км')+kv('По гео:',r.geoKm?fmt(r.geoKm)+' км':'')+kv('Расход:',r.cons?fmt(r.cons)+' л/100':'')+kv('Запас:',r.range?fmt(r.range)+' км':'')+kv('Скорость:',r.spd?fmt(r.spd)+' км/ч':'')+(r.note?'<span>'+esc(r.note)+'</span>':'');
   if(kind==='fuel')s=(r.grade?'<span class="pill">'+esc(r.grade)+'</span>':'')+kv('Литров:',fmt(r.liters,2))+kv('Цена/л:',r.price?money(r.price):'')+kv('Сумма:',money(r.sum))+(r.full?'<span class="pill">полный бак</span>':'')+kv('Одометр:',r.odo?fmt(r.odo)+' км':'')+kv('Остаток до:',r.resid!=null&&r.resid!==''?fmt(r.resid,1)+' л':'')+kv('БК:',r.bcCons?fmt(r.bcCons,1)+' л/100':'')+kv('Запас по БК:',r.bcRange?fmt(r.bcRange,0)+' км':'')+(r.place?'<span>'+esc(r.place)+'</span>':'');
-  if(kind==='shifts')s=kv('Доставок всего:',delCount(r))+kv('из них загород:',r.suburb||'')+kv('из них межгород:',r.inter||'')+kv('Выручка:',money(r.revenue))+'<span class="sum pos" style="font-size:15px">→ '+money(shiftPay(r))+'</span>'+(r.km?kv('Пробег:',fmt(r.km)+' км'):'')+kv('Часов:',shiftHours(r)?fmt(shiftHours(r),1):'')+kv('Скорость:',shiftSpeed(r)?fmt(shiftSpeed(r))+' км/ч':'');
+  if(kind==='shifts')s=kv('Доставок всего:',delCount(r))+kv('из них загород:',r.suburb||'')+kv('из них межгород:',r.inter||'')+kv('Выручка:',money(r.revenue))+'<span class="sum pos" style="font-size:15px">→ '+money(shiftPay(r))+'</span>'+(r.km?kv('Пробег:',fmt(r.km)+' км')+'<span><b>ГСМ ≈:</b> '+money(+r.km*(+S.settings.consPlan||7)/100*(+S.settings.fuelPrice||82))+'</span>':'')+kv('Часов:',shiftHours(r)?fmt(shiftHours(r),1):'')+kv('Скорость:',shiftSpeed(r)?fmt(shiftSpeed(r))+' км/ч':'');
   if(kind==='expenses')s='<span class="sum neg" style="font-size:15px">− '+money(r.sum)+'</span>'+(r.note?'<span>'+esc(r.note)+'</span>':'');
   if(kind==='clients')s=kv('Телефон:',r.phone)+kv('Адрес:',r.address)+(r.note?'<span>'+esc(r.note)+'</span>':'');
   if(kind==='orders')s=(r.no?'<span class="pill">№ '+esc(r.no)+'</span>':'')+statusPill(r.status)+kv('Клиент:',cName(r.clientId))+kv('Состав:',r.items)+kv('Сумма:',money(r.sum))+kv('Желаемое время:',r.when||'')+kv('Путь:',r.km!=null?fmt(r.km)+' км':'')+kv('В пути:',r.travelMin!=null?fmt(r.travelMin,0)+' мин':'');
+  if(r.photos&&r.photos.length)s+='<div class="thumbs">'+r.photos.map((p,i)=>'<span class="thumb"><img src="'+p+'" onclick="showRecPhoto(\''+kind+'\','+r.id+','+i+')" alt="фото"></span>').join('')+'</div>';
   return s?'<div class="kv">'+s+'</div>':'';
 }
 function renderItems(kind){
@@ -433,15 +538,17 @@ function renderStats(){
   '<div class="card"><h2>📊 Статистика</h2><div class="tabsrow">'+
   ['day','week','month','year','all'].map(k=>'<button class="chipbtn '+(k===statSel?'active':'')+'" onclick="setStat(\''+k+'\')">'+LBL[k][0].toUpperCase()+LBL[k].slice(1)+'</button>').join('')+
   '</div><input type="date" id="statRef" value="'+statRef+'" onchange="statRef=this.value;renderStats()" style="max-width:170px">'+
-  '<p class="hint">Период: '+dShort(from)+' — '+dShort(to)+' ('+r.days+' дн.)</p>'+
+  '<p class="hint">Период: '+dShort(from)+' — '+dShort(to)+' ('+r.days+' дн., смен '+r.shifts+'). Часы смен без записанного времени считаются по умолчанию: '+r.defH+' ч.</p>'+
   '<div class="grid2">'+
    st('Смен',r.shifts)+st('Доставок',fmt(r.deliveries,0))+st('Выручка (заказы)',money(r.revenue))+st('Начислено по формуле','<span class="pos">'+money(r.income)+'</span>')+
-   st('Расходы (факт)','<span class="neg">'+money(r.spent)+'</span>')+st('Постоянные расходы',money(r.fixed))+
-   st('Прибыль','<span class="'+(r.profit>=0?'pos':'neg')+'">'+money(r.profit)+'</span>')+st('Часов в сменах',r.hours?fmt(r.hours,1):'—')+
-   st('Среднее за день',money(r.perDay))+st('Среднее за смену',money(r.perShift))+
-   st('Среднее за час',money(r.perHour))+st('Расходы за день',money(r.spendPerDay+fixedPerDay()))+
+   st('Расходы (факт)','<span class="neg">'+money(r.spentAll)+'</span>')+st('…из них заправки',money(r.fuelSpent))+
+   st('Постоянные расходы',money(r.fixed))+st('Налог НПД '+(+S.settings.taxPct||0)+'%','<span class="neg">'+money(r.tax)+'</span>')+
+   st('ГСМ (оценка по пробегу)','<span class="neg">'+money(r.gsm)+'</span>')+
+   st('Прибыль','<span class="'+(r.profit>=0?'pos':'neg')+'">'+money(r.profit)+'</span>')+st('Часов в сменах',r.hours?fmt(r.hours,1)+' ч':'—')+
+   st('Среднее за рабочий день',money(r.perDay))+st('Среднее за смену',money(r.perShift))+
+   st('Среднее за час смены',money(r.perHour))+st('Расходы за день',money(r.spendPerDay+fixedPerDay()))+
    st('Пробег за период (одометр)',r.odo!=null?fmt(r.odo)+' км':(r.geoKm?fmt(r.geoKm)+' км (гео)':'—'))+
-   st('Средний расход топлива',r.consAvg?fmt(r.consAvg,1)+' л/100':(consAll?fmt(consAll,1)+' л/100 (за всё время)':'—'))+
+   st('Расход топлива',r.consAvg?fmt(r.consAvg,1)+' л/100 (по заправкам)':(r.bcCons!=null?fmt(r.bcCons,1)+' л/100 (по БК)':(consAll!=null?fmt(consAll,1)+' л/100 (за всё время)':'—')))+
   '</div></div>'+
   '<div class="card"><h2>Доход и расходы по дням</h2><canvas id="chartBars"></canvas><p class="hint">Синий — начислено, красный — расходы (включая постоянные).</p></div>'+
   '<div class="card"><h2>Расходы по категориям</h2><canvas id="chartPie"></canvas><p class="hint" id="pieLegend"></p></div>';
@@ -462,7 +569,7 @@ function drawBars(){
       labels.push((+ds.slice(8,10)));
       const s=S.shifts.filter(x=>x.date===ds);
       inc.push(s.reduce((a,x)=>a+shiftPay(x),0));
-      const e=S.expenses.filter(x=>x.date===ds).reduce((a,x)=>a+(+x.sum||0),0);
+      const e=S.expenses.filter(x=>x.date===ds).reduce((a,x)=>a+(+x.sum||0),0)+S.fuel.filter(x=>x.date===ds).reduce((a,x)=>a+(+x.sum||0),0);
       exp.push(statSel==='all'?e:e+fixedPerDay());
       d.setDate(d.getDate()+1);
     }
@@ -472,7 +579,7 @@ function drawBars(){
       for(let m=(y===y0?m0:1);m<=(y===y1?m1:12);m++){
         const p=periodRange('month',y+'-'+String(m).padStart(2,'0')+'-01');
         const r=statsFor(p.from,p.to);
-        labels.push(MONTHS[m-1]); inc.push(r.income); exp.push(r.spent+r.fixed);
+        labels.push(MONTHS[m-1]); inc.push(r.income); exp.push(r.spentAll+r.fixed);
       }
     }
   }
@@ -495,13 +602,15 @@ function drawBars(){
 function drawPie(from,to){
   const cv=$('#chartPie'); if(!cv)return;
   const ex=S.expenses.filter(e=>e.date>=from&&e.date<=to);
+  const fuelSpent=S.fuel.filter(x=>x.date>=from&&x.date<=to).reduce((a,x)=>a+(+x.sum||0),0);
   const cats=['ОСАГО','Налог','Топливо','Связь','ТО','Ремонт','Другое'];
   const sums=cats.map(c=>ex.filter(e=>(e.cat||'Другое')===c).reduce((a,e)=>a+(+e.sum||0),0));
+  sums[2]+=fuelSpent;
   const total=sums.reduce((a,b)=>a+b,0);
   const dpr=window.devicePixelRatio||1,W=cv.clientWidth||300,H=220;
   cv.width=W*dpr;cv.height=H*dpr;cv.style.height=H+'px';
   const ctx=cv.getContext('2d');ctx.scale(dpr,dpr);ctx.clearRect(0,0,W,H);
-  if(!total){ctx.fillStyle=cssVar('--muted');ctx.font='13px system-ui';ctx.fillText('Расходов за период нет',W/2,H/2);return;}
+  if(!total){ctx.fillStyle=cssVar('--muted');ctx.font='13px system-ui';ctx.fillText('Расходов за период нет',W/2,H/2);const pl=$('#pieLegend');if(pl)pl.textContent='';return;}
   const cols=['#8e6bff','#f2a33c','#e05252','#3ecf8e','#4aa8e0','#c86bd1','#93a0b6'];
   const cx=H/2,cy=H/2,R=H/2-14;let a=-Math.PI/2;
   sums.forEach((v,i)=>{ if(!v)return; const ang=v/total*2*Math.PI;
@@ -531,6 +640,14 @@ function renderSettings(){
    setF('osagoY','ОСАГО, ₽/год',st.osagoY)+setF('taxY','Налог, ₽/год',st.taxY)+setF('commM','Связь, ₽/мес',st.commM)+
    setF('schedStart','График 2/2: дата начала цикла',st.schedStart,1)+
   '</div><p class="hint">Постоянные расходы в день: <b>'+money(fixedPerDay())+'</b></p><div class="row"><button class="btn" onclick="saveSettings()">💾 Сохранить настройки</button></div></div>'+
+  '<div class="card"><h2>🧾 Налог и топливо</h2><p class="hint">Налог НПД вычитается из начислений в статистике. Оценка ГСМ = пробег смены × плановый расход × цена топлива (для смен без записанных заправок).</p><div class="row">'+
+   setF('taxPct','Налог самозанятого (НПД), %',st.taxPct)+setF('fuelPrice','Цена топлива, ₽/л',st.fuelPrice)+
+   setF('consPlan','Плановый расход, л/100',st.consPlan)+setF('shiftHours','Смена по умолчанию, ч',st.shiftHours)+
+  '</div><div class="row"><button class="btn" onclick="saveSettings()">💾 Сохранить настройки</button></div></div>'+
+  '<div class="card"><h2>🔊 Звук и вибро</h2><div class="row">'+
+   '<div class="f"><label><input type="checkbox" id="set_sound"'+(st.sound===false?'':' checked')+'> Звуки кнопок</label></div>'+
+   '<div class="f"><label><input type="checkbox" id="set_vibra"'+(st.vibra===false?'':' checked')+'> Виброотклик</label></div>'+
+  '</div><p class="hint">Короткий тик на кнопки, сигнал на сохранение и удаление. Вибро — лёгкий отклик (работает на Android).</p><div class="row"><button class="btn" onclick="saveSettings()">💾 Сохранить настройки</button></div></div>'+
   '<div class="card"><h2>📤 Экспорт и резервная копия</h2><div class="row">'+
    '<button class="btn" onclick="exportTXT()">📄 Текстовый отчёт</button>'+
    '<button class="btn" onclick="exportCSV()">📈 Таблица CSV</button>'+
@@ -540,8 +657,10 @@ function renderSettings(){
 function setF(k,l,v,type){return '<div class="f"><label>'+esc(l)+'</label><input type="'+(type==='date'?'date':'number')+'" id="set_'+k+'" value="'+esc(v)+'" step="0.01"></div>';}
 function saveProfile(){S.profile={name:$('#pName').value,car:$('#pCar').value,note:$('#pNote').value};save();alert('Профиль сохранён');renderHeaderInfo();}
 function saveSettings(){
-  ['rate','perDel','sub','inter','pct','osagoY','taxY','commM'].forEach(k=>{S.settings[k]=+($('#set_'+k).value||0);});
+  ['rate','perDel','sub','inter','pct','osagoY','taxY','commM','taxPct','fuelPrice','consPlan','shiftHours'].forEach(k=>{S.settings[k]=+($('#set_'+k).value||0);});
   S.settings.schedStart=$('#set_schedStart').value||todayStr();
+  S.settings.sound=!!($('#set_sound')&&$('#set_sound').checked);
+  S.settings.vibra=!!($('#set_vibra')&&$('#set_vibra').checked);
   save();renderSettings();renderHeaderInfo();alert('Настройки сохранены');
 }
 
@@ -567,9 +686,11 @@ function exportTXT(){
   L.push('=== СТАТИСТИКА (выбранный в статистике период: '+from+' — '+to+') ===');
   L.push('Смен: '+r.shifts+'  Доставок: '+r.deliveries+'  Часов: '+fmt(r.hours,1));
   L.push('Выручка: '+money(r.revenue)+'  Начислено: '+money(r.income));
-  L.push('Расходы факт: '+money(r.spent)+'  Постоянные: '+money(r.fixed)+'  Прибыль: '+money(r.profit));
-  L.push('В среднем: за день '+money(r.perDay)+', за смену '+money(r.perShift)+', за час '+money(r.perHour));
+  L.push('Расходы факт: '+money(r.spentAll)+' (из них заправки '+money(r.fuelSpent)+')  Постоянные: '+money(r.fixed)+'  Налог НПД: '+money(r.tax));
+  L.push('ГСМ (оценка по пробегу): '+money(r.gsm)+'  Прибыль: '+money(r.profit));
+  L.push('В среднем: за рабочий день '+money(r.perDay)+', за смену '+money(r.perShift)+', за час '+money(r.perHour));
   if(r.odo!=null)L.push('Пробег за период: '+fmt(r.odo)+' км');
+  if(r.bcCons!=null)L.push('Расход по БК (последняя запись): '+fmt(r.bcCons,1)+' л/100');
   L.push('');
   [['СМЕНЫ','shifts'],['ЗАПРАВКИ','fuel'],['РАСХОДЫ','expenses'],['КЛИЕНТЫ','clients'],['ЗАКАЗЫ','orders'],['ДНЕВНИК','diary']].forEach(([t,k])=>{
     L.push('=== '+t+' ===');
@@ -692,7 +813,7 @@ function orderSetStatus(id,stt){const o=S.orders.find(x=>x.id===id);if(!o)return
 function renderOrdersSection(){
   const arr=[...S.orders].sort((a,b)=>(b.date||'').localeCompare(a.date||'')||(b.time||'').localeCompare(a.time||''));
   if(!arr.length)return '<div class="card"><h2>📦 Заказы</h2><div class="empty">Заказов пока нет. Добавляйте кнопкой «＋ Добавить заказ».</div></div>';
-  return '<div class="card"><h2>📦 Заказы</h2>'+arr.map(r=>{
+  return '<div class="card"><h2>📦 Заказы</h2><div class="wbtns" style="margin:6px 0"><button class="btn sm sec" onclick="routeForOrders()">🗺 Маршрут по активным заказам</button></div>'+arr.map(r=>{
     const act=[];
     if(r.status==='выполнен'||r.status==='отменён'){/* финальные статусы */}
     else{
@@ -719,7 +840,7 @@ function renderClientsList(){
       '<div class="geo-res" id="dist-'+c.id+'"></div>'+
       '<div class="wbtns"><button class="btn sm sec" onclick="clientDist('+c.id+')">📏 Расстояние от меня</button>'+
       (c.phone?'<a class="btn sm sec" style="text-decoration:none" href="tel:'+esc(c.phone)+'">📞 Позвонить</a>':'')+
-      '<button class="btn sm sec" onclick="newOrderFor('+c.id+')">＋ Заказ</button></div>'+
+      '<button class="btn sm sec" onclick="newOrderFor('+c.id+')">＋ Заказ</button><button class="btn sm sec" onclick="routeToClient('+c.id+')">🗺 К клиенту</button></div>'+
       (lastOs?'<h3>Последние заказы</h3>'+lastOs:'')+
       (os.length>4?'<div class="geo-res">…и ещё '+(os.length-4)+'</div>':'')+
       '</div>';
@@ -800,6 +921,7 @@ document.addEventListener('click',e=>{if(!e.target.closest('.menu-wrap'))closeMe
 
 /* ================= СТАРТ ================= */
 function renderAll(){renderTab('diary');}
+document.addEventListener('click',e=>{const b=e.target.closest('.btn,.chipbtn,nav button');if(b)fx(b.classList.contains('bad')?'bad':'tick');},{passive:true});
 applyTheme();renderAll();
 /* PWA: оффлайн-кэш */
 if('serviceWorker' in navigator&&/^https?:$/.test(location.protocol)){
